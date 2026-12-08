@@ -1200,7 +1200,7 @@
         <div class="title-bar" style="flex-wrap: wrap; gap: 10px;">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <h2 class="section-title">Visualisations Forensiques & Graphiques HD (Matplotlib)</h2>
-                <span class="badge badge-accent" id="badge-total-graphs">5 VISUELS HD (300 DPI)</span>
+                <span class="badge badge-accent" id="badge-total-graphs">MIS À JOUR AUTOMATIQUEMENT</span>
             </div>
             <div style="display: flex; gap: 10px; align-items: center;">
                 <button class="btn-sm-action" onclick="rafraichirGraphiques(true)" id="btn-refresh-graphs">
@@ -1212,7 +1212,7 @@
             </div>
         </div>
         <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 6px;">
-            Graphiques vectoriels et raster haute résolution générés pour le rapport écrit et la soutenance orale. Cliquez sur un visuel pour l'agrandir en plein écran.
+            Générés à partir des dernières données (alertes NIDS, résultats du pentest, journaux de la cible) et régénérés dès qu'elles changent. Cliquez sur un visuel pour l'agrandir.
         </p>
         <div class="graphs-grid" id="graphsGridContainer">
             <!-- Rendu dynamique par chargerGraphiques() -->
@@ -1819,37 +1819,19 @@
                                 <td><code>${m.attaque_pentest}</code></td>
                                 <td><strong style="font-family: 'JetBrains Mono', monospace;">${m.alerte_nids_attendue}</strong></td>
                                 <td>${m.detectee_par_nids ? '<span class="badge badge-succes">DETECTE</span>' : '<span class="badge badge-critique">NON DETECTE</span>'}</td>
-                                <td>${m.trace_enregistree_honeypot ? '<span class="badge badge-succes">TRACE</span>' : '<span class="badge badge-moyenne">NON TRACE</span>'}</td>
+                                <td>${m.trace_enregistree_honeypot === null ? '<span class="badge" title="Scans et flood SYN ne laissent pas de trace applicative sur la cible">N/A (RÉSEAU)</span>' : (m.trace_enregistree_honeypot ? '<span class="badge badge-succes">TRACE</span>' : '<span class="badge badge-moyenne">NON TRACE</span>')}</td>
                             </tr>
                         `).join('')}
                     </tbody>
                 </table>
             </div>
 
-            <!-- Aperçu des 5 Graphiques dans Modal -->
+            <!-- Aperçu des graphiques d analyse -->
             <div style="margin-top: 20px;">
                 <div style="font-weight: 800; font-family: 'Space Grotesk', sans-serif; text-transform: uppercase; letter-spacing: 0.5px; font-size: 0.85rem; margin-bottom: 10px;">
-                    Visuels Graphiques HD (Matplotlib)
+                    Visuels d'analyse
                 </div>
                 <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;">
-                    <a href="/api/analysis/graphs/alertes_par_type.png" target="_blank" style="text-decoration: none;">
-                        <div class="card" style="margin: 0; padding: 8px; text-align: center;">
-                            <img src="/api/analysis/graphs/alertes_par_type.png?t=${Date.now()}" style="width: 100%; border-radius: 4px;" alt="Types">
-                            <div style="font-size: 0.72rem; font-weight: 700; margin-top: 4px;">Alertes par Type</div>
-                        </div>
-                    </a>
-                    <a href="/api/analysis/graphs/timeline_alertes.png" target="_blank" style="text-decoration: none;">
-                        <div class="card" style="margin: 0; padding: 8px; text-align: center;">
-                            <img src="/api/analysis/graphs/timeline_alertes.png?t=${Date.now()}" style="width: 100%; border-radius: 4px;" alt="Timeline">
-                            <div style="font-size: 0.72rem; font-weight: 700; margin-top: 4px;">Timeline Alertes</div>
-                        </div>
-                    </a>
-                    <a href="/api/analysis/graphs/top_sources_ips.png" target="_blank" style="text-decoration: none;">
-                        <div class="card" style="margin: 0; padding: 8px; text-align: center;">
-                            <img src="/api/analysis/graphs/top_sources_ips.png?t=${Date.now()}" style="width: 100%; border-radius: 4px;" alt="Top IPs">
-                            <div style="font-size: 0.72rem; font-weight: 700; margin-top: 4px;">Top IPs Sources</div>
-                        </div>
-                    </a>
                     <a href="/api/analysis/graphs/activite_cible_metasploitable.png" target="_blank" style="text-decoration: none;">
                         <div class="card" style="margin: 0; padding: 8px; text-align: center;">
                             <img src="/api/analysis/graphs/activite_cible_metasploitable.png?t=${Date.now()}" style="width: 100%; border-radius: 4px;" alt="Cible">

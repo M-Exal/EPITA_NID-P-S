@@ -189,7 +189,7 @@ def test_synthese_texte_avec_comptes_et_bannieres(tmp_path):
 
 
 def test_generer_graphiques_avec_donnees(tmp_path):
-    """Vérifie que generer_graphiques exporte bien les 5 visuels PNG haute résolution."""
+    """Vérifie que generer_graphiques exporte bien les 2 visuels d'analyse."""
     alerts_file = tmp_path / "nids_alerts.json"
     alerts = [
         {"type": "SCAN_PORTS", "src_ip": "192.168.1.10", "severite": "MOYENNE", "timestamp": "2026-10-29T10:15:00"},
@@ -202,11 +202,8 @@ def test_generer_graphiques_avec_donnees(tmp_path):
     analyzer = LogAnalyzer(nids_alerts=alerts_file)
     fichiers = analyzer.generer_graphiques(dossier_sortie=dossier_sortie)
 
-    assert len(fichiers) == 5
+    assert len(fichiers) == 2
     noms = {f.name for f in fichiers}
-    assert "alertes_par_type.png" in noms
-    assert "timeline_alertes.png" in noms
-    assert "top_sources_ips.png" in noms
     assert "activite_cible_metasploitable.png" in noms
     assert "matrice_detection_pentest.png" in noms
 
@@ -224,9 +221,51 @@ def test_generer_graphiques_vide(tmp_path):
     analyzer = LogAnalyzer(nids_alerts=empty_alerts)
     fichiers = analyzer.generer_graphiques(dossier_sortie=dossier_sortie)
 
-    assert len(fichiers) == 5
+    assert len(fichiers) == 2
     for f in fichiers:
         assert f.exists()
         assert f.stat().st_size > 1000
 
 
+
+
+def test_access_log_payloads_encodes(tmp_path):
+    """Les URL d'access.log sont encodées par le client HTTP : elles doivent être décodées."""
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (log_dir / "access.log").write_text(
+        '10.0.0.1 - - [29/Oct/2026:10:00:10 +0200] "GET /dvwa/vulnerabilities/xss_r/?name=%3Cscript%3Ealert%28%27XSS%27%29%3C%2Fscript%3E&Submit=Submit HTTP/1.1" 200 1\n'
+        '10.0.0.1 - - [29/Oct/2026:10:00:11 +0200] "GET /dvwa/vulnerabilities/fi/?page=..%2F..%2F..%2Fetc%2Fshadow HTTP/1.1" 200 1\n'
+        '10.0.0.1 - - [29/Oct/2026:10:00:12 +0200] "GET /dvwa/vulnerabilities/sqli/?id=%27+UNION+SELECT+user%2C+password+FROM+users+%23&Submit=Submit HTTP/1.1" 200 1\n',
+        encoding="utf-8",
+    )
+    stats = LogAnalyzer(target_dir=log_dir).analyser_logs_metasploitable()
+    web = stats["http"]["signatures_web"]
+    assert web == {"sqli": 1, "xss": 1, "path_traversal": 1}
+
+
+def test_correlation_alias_non_comptes_deux_fois(tmp_path):
+    """dos/dos_attack et xss/xss_attack désignent la même attaque."""
+    alerts_file = tmp_path / "alerts.json"
+    alerts_file.write_text("[]", encoding="utf-8")
+    analyzer = LogAnalyzer(nids_alerts=alerts_file, pentest_results=tmp_path / "absent.json",
+                           target_dir=tmp_path / "absent")
+    corr = analyzer.analyser_correlation()
+    assert corr["total_attaques_pentest"] == len(set(CORRELATION_MAP.values())) == 8
+    scans = [m for m in corr["matrice_correlation"] if "scan" in m["attaque_pentest"] or "dos" in m["attaque_pentest"]]
+    assert all(m["trace_enregistree_honeypot"] is None for m in scans)
+
+
+def test_graphiques_regeneres_si_donnees_plus_recentes(tmp_path):
+    """Les PNG sont considérés obsolètes dès qu'une source de données est plus récente."""
+    import os
+    alerts_file = tmp_path / "alerts.json"
+    alerts_file.write_text("[]", encoding="utf-8")
+    sortie = tmp_path / "out"
+    analyzer = LogAnalyzer(nids_alerts=alerts_file, target_dir=tmp_path / "absent")
+    assert analyzer.graphiques_obsoletes(sortie)
+    analyzer.generer_graphiques(dossier_sortie=sortie)
+    assert not analyzer.graphiques_obsoletes(sortie)
+    futur = alerts_file.stat().st_mtime + 60
+    os.utime(alerts_file, (futur, futur))
+    assert analyzer.graphiques_obsoletes(sortie)

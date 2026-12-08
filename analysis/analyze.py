@@ -19,6 +19,7 @@ import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote_plus
 from zoneinfo import ZoneInfo
 
 try:
@@ -268,9 +269,15 @@ class LogAnalyzer:
         urls_counter = Counter()
         sources_counter = Counter()
 
-        sig_sqli = re.compile(r"(select|union|drop|or\s+1=1|%27|\')", re.IGNORECASE)
-        sig_xss = re.compile(r"(<script|alert\(|onerror=|%3cscript)", re.IGNORECASE)
-        sig_traversal = re.compile(r"(\.\./|%2e%2e|/etc/passwd)", re.IGNORECASE)
+        # Les URL sont journalisées encodées (%27, %3C, %2F...) : on les décode avant
+        # de chercher les signatures. Une simple apostrophe ne suffit plus pour
+        # compter une SQLi (sinon le payload XSS alert('XSS') était compté deux fois).
+        sig_sqli = re.compile(
+            r"(union\s+(all\s+)?select|select\s.+\sfrom|\bor\s+'?1'?\s*=\s*'?1|drop\s+table|sleep\()",
+            re.IGNORECASE,
+        )
+        sig_xss = re.compile(r"(<script|javascript:|onerror\s*=|onload\s*=|alert\()", re.IGNORECASE)
+        sig_traversal = re.compile(r"(\.\./|\.\.\\|/etc/(passwd|shadow))", re.IGNORECASE)
 
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -285,12 +292,13 @@ class LogAnalyzer:
                 sources_counter[ip] += 1
                 urls_counter[url.split("?")[0]] += 1
 
-                # Détection d'empreintes d'attaques web dans les requêtes
-                if sig_sqli.search(url):
+                # Détection d'empreintes d'attaques web dans les requêtes (URL décodée)
+                url_decodee = unquote_plus(unquote_plus(url))
+                if sig_sqli.search(url_decodee):
                     synthese["http"]["signatures_web"]["sqli"] += 1
-                if sig_xss.search(url):
+                if sig_xss.search(url_decodee):
                     synthese["http"]["signatures_web"]["xss"] += 1
-                if sig_traversal.search(url):
+                if sig_traversal.search(url_decodee):
                     synthese["http"]["signatures_web"]["path_traversal"] += 1
 
         synthese["http"]["statuts"] = dict(statuts_counter.most_common())
@@ -415,6 +423,16 @@ class LogAnalyzer:
         if not attaques_lancees:
             attaques_lancees = list(CORRELATION_MAP.keys())
 
+        # Dédoublonnage par alerte attendue : "dos" et "dos_attack" (ou "xss" et
+        # "xss_attack") sont des alias de la même attaque et ne doivent compter qu'une fois.
+        uniques, vues = [], set()
+        for atk in attaques_lancees:
+            attendue = CORRELATION_MAP.get(atk, atk.upper())
+            if attendue not in vues:
+                vues.add(attendue)
+                uniques.append(atk)
+        attaques_lancees = uniques
+
         matrice = []
         detectees = 0
 
@@ -422,7 +440,9 @@ class LogAnalyzer:
             alerte_attendue = CORRELATION_MAP.get(atk, atk.upper())
             is_detected = alerte_attendue in types_detectes
 
-            # Trace correspondante dans le Honeypot
+            # Trace correspondante dans le Honeypot.
+            # None = non applicable : Metasploitable ne journalise pas le trafic
+            # réseau brut (scans, flood SYN), seul le NIDS peut les voir.
             trace_honeypot = False
             if "ssh" in atk or "brute" in atk:
                 trace_honeypot = meta_stats["logins_echoues"] > 0
@@ -433,7 +453,7 @@ class LogAnalyzer:
             elif "traversal" in atk:
                 trace_honeypot = meta_stats["http"]["signatures_web"]["path_traversal"] > 0
             elif "scan" in atk or "dos" in atk:
-                trace_honeypot = meta_stats["requetes_http"] > 0 or meta_stats["total_evenements"] > 0
+                trace_honeypot = None
 
             if is_detected:
                 detectees += 1
@@ -649,7 +669,8 @@ class LogAnalyzer:
         lignes.append("  " + "-" * 68)
         for m in corr["matrice_correlation"]:
             det = "OUI" if m["detectee_par_nids"] else "NON"
-            trc = "OUI" if m["trace_enregistree_honeypot"] else "NON"
+            trace = m["trace_enregistree_honeypot"]
+            trc = "N/A" if trace is None else ("OUI" if trace else "NON")
             lignes.append(f"  {m['attaque_pentest']:<20} | {m['alerte_nids_attendue']:<16} | {det:<10} | {trc}")
         lignes.append("=" * 72)
 
@@ -658,204 +679,81 @@ class LogAnalyzer:
     # ------------------------------------------------------------------
     # 7. Visualisation Graphique (Issue #5 : Graphiques matplotlib pour rapport & soutenance)
     # ------------------------------------------------------------------
+    GRAPHIQUES = ("matrice_detection_pentest.png", "activite_cible_metasploitable.png")
+
+    def fichiers_sources(self):
+        """Fichiers de données dont dépendent les graphiques."""
+        sources = [self.nids_alerts, self.pentest_results]
+        if self.target_dir and self.target_dir.is_dir():
+            sources += list(self.target_dir.glob("*.log"))
+        return [f for f in sources if f and f.exists()]
+
+    def graphiques_obsoletes(self, dossier_sortie):
+        """True si un graphique manque ou est plus ancien qu'une des données sources."""
+        dossier = Path(dossier_sortie)
+        pngs = [dossier / nom for nom in self.GRAPHIQUES]
+        if not all(p.exists() for p in pngs):
+            return True
+        plus_vieux_png = min(p.stat().st_mtime for p in pngs)
+        return any(f.stat().st_mtime > plus_vieux_png for f in self.fichiers_sources())
+
     def generer_graphiques(self, dossier_sortie=None, rapport=None):
-        """Génère la suite complète de graphiques PNG haute résolution pour le rapport et la soutenance."""
+        """Génère les graphiques PNG utilisés par le SIEM et la soutenance.
+
+        Deux visuels seulement, ceux qui portent une information :
+          1. la matrice de détection (attaque lancée -> alerte NIDS -> trace sur la cible) ;
+          2. les traces relevées dans les journaux de Metasploitable 2.
+        """
         if not HAS_MATPLOTLIB:
             print("[!] Matplotlib non disponible. Installez-le avec : pip install matplotlib")
             return []
 
-        if dossier_sortie is None:
-            sortie = self.racine_projet / "data" / "analysis"
-        else:
-            sortie = Path(dossier_sortie)
-
+        sortie = Path(dossier_sortie) if dossier_sortie else self.racine_projet / "data" / "analysis"
         sortie.mkdir(parents=True, exist_ok=True)
 
         if rapport is None:
             rapport = self.generer_rapport()
 
-        fichiers = []
-        palette_primaire = ["#c0392b", "#e67e22", "#f39c12", "#2980b9", "#8e44ad", "#16a085", "#27ae60", "#2c3e50"]
-
-        # 1. Graphique : Répartition des Alertes NIDS par Type
-        f1 = self._tracer_alertes_par_type(rapport, sortie, palette_primaire)
-        if f1:
-            fichiers.append(f1)
-
-        # 2. Graphique : Timeline chronologique des alertes
-        f2 = self._tracer_timeline_alertes(rapport, sortie)
-        if f2:
-            fichiers.append(f2)
-
-        # 3. Graphique : Top adresses IP sources d'attaques
-        f3 = self._tracer_top_sources(rapport, sortie)
-        if f3:
-            fichiers.append(f3)
-
-        # 4. Graphique : Activité forensique de la cible Metasploitable 2
-        f4 = self._tracer_activite_cible(rapport, sortie)
-        if f4:
-            fichiers.append(f4)
-
-        # 5. Graphique : Matrice de corrélation Pentest vs Détection NIDS
-        f5 = self._tracer_matrice_correlation(rapport, sortie)
-        if f5:
-            fichiers.append(f5)
-
-        return fichiers
-
-    def _tracer_alertes_par_type(self, rapport, sortie, palette):
-        """Diagramme en barres horizontales des alertes par catégorie."""
-        types = rapport.get("nids", {}).get("types", {})
-        fig, ax = plt.subplots(figsize=(9, 5.5), dpi=300)
-
-        if not types:
-            ax.text(0.5, 0.5, "Aucune alerte enregistrée", ha="center", va="center", fontsize=14, color="#7f8c8d")
-            ax.set_title("Répartition des Alertes NIDS par Type d'Attaque", fontsize=14, fontweight="bold")
-        else:
-            labels = list(types.keys())
-            valeurs = list(types.values())
-            y_pos = range(len(labels))
-            couleurs = [palette[i % len(palette)] for i in range(len(labels))]
-
-            barres = ax.barh(y_pos, valeurs, color=couleurs, edgecolor="#2c3e50", height=0.6, alpha=0.9)
-            ax.set_yticks(y_pos)
-            ax.set_yticklabels(labels, fontsize=11, fontweight="semibold")
-            ax.invert_yaxis()
-            ax.set_xlabel("Nombre d'alertes détectées", fontsize=11, fontweight="semibold")
-            ax.set_title("Répartition des Alertes NIDS par Vecteur d'Attaque", fontsize=13, fontweight="bold", pad=15)
-
-            # Annotation du compte au bout de chaque barre
-            max_val = max(valeurs) if valeurs else 1
-            for b in barres:
-                w = b.get_width()
-                ax.text(w + (max_val * 0.02), b.get_y() + b.get_height() / 2, f"{int(w)}",
-                        va="center", ha="left", fontsize=10, fontweight="bold", color="#2c3e50")
-            ax.set_xlim(0, max_val * 1.15)
-
-        ax.grid(axis="x", linestyle="--", alpha=0.5)
-        fig.tight_layout()
-        dest = sortie / "alertes_par_type.png"
-        fig.savefig(dest)
-        plt.close(fig)
-        return dest
-
-    def _tracer_timeline_alertes(self, rapport, sortie):
-        """Chronologie temporelle de l'activité malveillante."""
-        timeline = rapport.get("nids", {}).get("timeline", [])
-        fig, ax = plt.subplots(figsize=(10, 5), dpi=300)
-
-        if not timeline:
-            ax.text(0.5, 0.5, "Aucune donnée temporelle disponible", ha="center", va="center", fontsize=14, color="#7f8c8d")
-            ax.set_title("Chronologie des Détections NIDS au Cours du Pentest", fontsize=14, fontweight="bold")
-        else:
-            minutes = [t["minute"] for t in timeline]
-            totaux = [t["total"] for t in timeline]
-
-            ax.plot(minutes, totaux, marker="o", color="#e74c3c", linewidth=2.5, markersize=7, label="Alertes / minute")
-            ax.fill_between(minutes, totaux, color="#e74c3c", alpha=0.2)
-            ax.set_title("Chronologie des Détections NIDS au Cours de la Séquence d'Attaques", fontsize=13, fontweight="bold", pad=15)
-            ax.set_xlabel("Horodatage (Minute)", fontsize=11, fontweight="semibold")
-            ax.set_ylabel("Nombre d'alertes", fontsize=11, fontweight="semibold")
-            plt.xticks(rotation=45, ha="right", fontsize=9)
-
-            for i, txt in enumerate(totaux):
-                ax.annotate(str(txt), (minutes[i], totaux[i]), textcoords="offset points", xytext=(0, 7),
-                            ha="center", fontsize=9, fontweight="bold", color="#c0392b")
-
-            max_y = max(totaux) if totaux else 1
-            ax.set_ylim(0, max_y * 1.25)
-            ax.legend(loc="upper left")
-
-        ax.grid(True, linestyle="--", alpha=0.5)
-        fig.tight_layout()
-        dest = sortie / "timeline_alertes.png"
-        fig.savefig(dest)
-        plt.close(fig)
-        return dest
-
-    def _tracer_top_sources(self, rapport, sortie):
-        """Distribution des adresses IP malveillantes sources."""
-        sources = rapport.get("nids", {}).get("top_sources", {})
-        fig, ax = plt.subplots(figsize=(8, 5), dpi=300)
-
-        if not sources:
-            ax.text(0.5, 0.5, "Aucune adresse IP source enregistrée", ha="center", va="center", fontsize=14, color="#7f8c8d")
-            ax.set_title("Top des Adresses IP Sources Détectées", fontsize=14, fontweight="bold")
-        else:
-            ips = list(sources.keys())
-            comptes = list(sources.values())
-            y_pos = range(len(ips))
-
-            barres = ax.barh(y_pos, comptes, color="#34495e", edgecolor="#2c3e50", height=0.5, alpha=0.85)
-            ax.set_yticks(y_pos)
-            ax.set_yticklabels(ips, fontsize=10, family="monospace")
-            ax.invert_yaxis()
-            ax.set_xlabel("Nombre d'alertes générées", fontsize=11, fontweight="semibold")
-            ax.set_title("Top des Adresses IP Sources Détectées par le NIDS", fontsize=13, fontweight="bold", pad=15)
-
-            max_val = max(comptes) if comptes else 1
-            for b in barres:
-                w = b.get_width()
-                ax.text(w + (max_val * 0.02), b.get_y() + b.get_height() / 2, f"{int(w)} alerte(s)",
-                        va="center", ha="left", fontsize=9, fontweight="bold", color="#2c3e50")
-            ax.set_xlim(0, max_val * 1.25)
-
-        ax.grid(axis="x", linestyle="--", alpha=0.5)
-        fig.tight_layout()
-        dest = sortie / "top_sources_ips.png"
-        fig.savefig(dest)
-        plt.close(fig)
-        return dest
+        fichiers = [
+            self._tracer_matrice_correlation(rapport, sortie),
+            self._tracer_activite_cible(rapport, sortie),
+        ]
+        return [f for f in fichiers if f]
 
     def _tracer_activite_cible(self, rapport, sortie):
         """Activité de la cible Metasploitable 2 (Authentification SSH vs Signatures Web)."""
         meta = rapport.get("metasploitable", {})
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5), dpi=300)
 
-        # 1. Sous-graphe SSH
-        ssh_data = {
+        def barres(ax, donnees, couleurs, titre, ylabel=None):
+            labels, valeurs = list(donnees.keys()), list(donnees.values())
+            bars = ax.bar(labels, valeurs, color=couleurs, width=0.55)
+            ax.set_title(titre, fontsize=12, fontweight="bold")
+            if ylabel:
+                ax.set_ylabel(ylabel, fontsize=10)
+            haut = max(valeurs) if valeurs and max(valeurs) > 0 else 1
+            ax.set_ylim(0, haut * 1.2)
+            for b in bars:
+                h = b.get_height()
+                ax.text(b.get_x() + b.get_width() / 2, h + haut * 0.03, f"{int(h)}",
+                        ha="center", va="bottom", fontsize=11, fontweight="bold")
+            ax.grid(axis="y", linestyle="--", alpha=0.4)
+            ax.spines[["top", "right"]].set_visible(False)
+
+        barres(ax1, {
             "Échecs auth": meta.get("logins_echoues", 0),
             "Succès auth": meta.get("logins_reussis", 0),
-            "Sessions PAM": meta.get("sessions", 0),
-        }
-        labels_ssh = list(ssh_data.keys())
-        val_ssh = list(ssh_data.values())
-        c_ssh = ["#e74c3c", "#2ecc71", "#3498db"]
+            "Sessions ouvertes": meta.get("sessions", 0),
+        }, ["#c0392b", "#27ae60", "#2980b9"], "SSH — auth.log", "Nombre d'événements")
 
-        bars1 = ax1.bar(labels_ssh, val_ssh, color=c_ssh, edgecolor="#2c3e50", width=0.55, alpha=0.9)
-        ax1.set_title("Activité SSH (auth.log)", fontsize=12, fontweight="bold")
-        ax1.set_ylabel("Nombre d'événements", fontsize=10, fontweight="semibold")
-        max_ssh = max(val_ssh) if val_ssh and max(val_ssh) > 0 else 1
-        ax1.set_ylim(0, max_ssh * 1.25)
-        for b in bars1:
-            h = b.get_height()
-            ax1.text(b.get_x() + b.get_width() / 2, h + (max_ssh * 0.03), f"{int(h)}",
-                     ha="center", va="bottom", fontsize=10, fontweight="bold")
-        ax1.grid(axis="y", linestyle="--", alpha=0.5)
-
-        # 2. Sous-graphe Web Apache
         sig_web = meta.get("http", {}).get("signatures_web", {})
-        web_data = {
-            "Injections SQL": sig_web.get("sqli", 0),
-            "XSS Réfléchi": sig_web.get("xss", 0),
+        barres(ax2, {
+            "Injection SQL": sig_web.get("sqli", 0),
+            "XSS": sig_web.get("xss", 0),
             "Path Traversal": sig_web.get("path_traversal", 0),
-        }
-        labels_web = list(web_data.keys())
-        val_web = list(web_data.values())
-        c_web = ["#d35400", "#9b59b6", "#16a085"]
+        }, ["#d35400", "#8e44ad", "#16a085"], "Web DVWA — access.log (requêtes malveillantes)")
 
-        bars2 = ax2.bar(labels_web, val_web, color=c_web, edgecolor="#2c3e50", width=0.55, alpha=0.9)
-        ax2.set_title("Traces Web Vulnérables (access.log)", fontsize=12, fontweight="bold")
-        max_web = max(val_web) if val_web and max(val_web) > 0 else 1
-        ax2.set_ylim(0, max_web * 1.25)
-        for b in bars2:
-            h = b.get_height()
-            ax2.text(b.get_x() + b.get_width() / 2, h + (max_web * 0.03), f"{int(h)}",
-                     ha="center", va="bottom", fontsize=10, fontweight="bold")
-        ax2.grid(axis="y", linestyle="--", alpha=0.5)
-
-        fig.suptitle("Traces Forensiques Collectées sur la Cible Metasploitable 2", fontsize=14, fontweight="bold", y=1.02)
+        fig.suptitle("Ce que le honeypot a enregistré pendant le pentest", fontsize=14, fontweight="bold", y=1.02)
         fig.tight_layout()
         dest = sortie / "activite_cible_metasploitable.png"
         fig.savefig(dest, bbox_inches="tight")
@@ -863,43 +761,55 @@ class LogAnalyzer:
         return dest
 
     def _tracer_matrice_correlation(self, rapport, sortie):
-        """Corrélation croisée : Attaques exécutées vs Détectées NIDS vs Tracées Cible."""
+        """Tableau de corrélation : attaque lancée -> détectée par le NIDS -> tracée sur la cible."""
+        from matplotlib.patches import Rectangle
+
         corr = rapport.get("correlation", {})
         matrice = corr.get("matrice_correlation", [])
-        fig, ax = plt.subplots(figsize=(11, 6), dpi=300)
+        colonnes = ["Attaque lancée", "Alerte NIDS attendue", "Détectée NIDS", "Tracée sur la cible"]
+        largeurs = [0.30, 0.30, 0.20, 0.20]
+
+        n = max(len(matrice), 1)
+        fig, ax = plt.subplots(figsize=(10, 0.55 * (n + 1) + 1.2), dpi=300)
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, n + 1)
+        ax.axis("off")
+
+        def cellule(x, y, w, texte, fond, couleur="#1f2933", gras=False):
+            ax.add_patch(Rectangle((x, y), w, 1, facecolor=fond, edgecolor="white", linewidth=2))
+            ax.text(x + w / 2, y + 0.5, texte, ha="center", va="center", fontsize=11,
+                    color=couleur, fontweight="bold" if gras else "normal")
+
+        x = 0
+        for col, w in zip(colonnes, largeurs):
+            cellule(x, n, w, col, "#2c3e50", "white", gras=True)
+            x += w
 
         if not matrice:
-            ax.text(0.5, 0.5, "Aucune donnée de corrélation disponible", ha="center", va="center", fontsize=14, color="#7f8c8d")
-            ax.set_title("Corrélation Croisée : Pentest vs NIDS vs Cible", fontsize=14, fontweight="bold")
-        else:
-            scenarios = [m["attaque_pentest"].replace("_", " ").title() for m in matrice]
-            det_nids = [1 if m["detectee_par_nids"] else 0 for m in matrice]
-            trc_cible = [1 if m["trace_enregistree_honeypot"] else 0 for m in matrice]
+            ax.text(0.5, n / 2, "Aucune donnée de corrélation disponible", ha="center", va="center",
+                    fontsize=13, color="#7f8c8d")
+        for i, m in enumerate(matrice):
+            y = n - 1 - i
+            det = m["detectee_par_nids"]
+            trace = m["trace_enregistree_honeypot"]
+            cellule(0, y, largeurs[0], m["attaque_pentest"].replace("_", " "), "#ecf0f1")
+            cellule(0.30, y, largeurs[1], m["alerte_nids_attendue"], "#ecf0f1")
+            cellule(0.60, y, largeurs[2], "✓ OUI" if det else "✗ NON",
+                    "#d5f5e3" if det else "#fadbd8", "#1e8449" if det else "#c0392b", gras=True)
+            if trace is None:
+                cellule(0.80, y, largeurs[3], "N/A (réseau)", "#f4f6f7", "#7f8c8d")
+            else:
+                cellule(0.80, y, largeurs[3], "✓ OUI" if trace else "✗ NON",
+                        "#d5f5e3" if trace else "#fadbd8", "#1e8449" if trace else "#c0392b", gras=True)
 
-            import numpy as np
-            x = np.arange(len(scenarios))
-            largeur = 0.35
-
-            bars_nids = ax.bar(x - largeur / 2, det_nids, largeur, label="Détectée par le NIDS",
-                               color="#27ae60", edgecolor="#1e824c", alpha=0.9)
-            bars_cible = ax.bar(x + largeur / 2, trc_cible, largeur, label="Tracée sur Honeypot/Cible",
-                                color="#2980b9", edgecolor="#1a5276", alpha=0.9)
-
-            ax.set_ylabel("Statut de Détection (1 = Validé, 0 = Non détecté)", fontsize=10, fontweight="semibold")
-            ax.set_title(
-                f"Corrélation Croisée Multi-Sources — Taux Global NIDS : {corr.get('taux_detection_pct', 0)}% "
-                f"({corr.get('attaques_detectees_nids', 0)}/{corr.get('total_attaques_pentest', 0)})",
-                fontsize=13, fontweight="bold", pad=15,
-            )
-            ax.set_xticks(x)
-            ax.set_xticklabels(scenarios, rotation=35, ha="right", fontsize=9, fontweight="semibold")
-            ax.set_ylim(0, 1.35)
-            ax.set_yticks([0, 1])
-            ax.set_yticklabels(["NON", "OUI"], fontsize=10, fontweight="bold")
-            ax.legend(loc="upper right", frameon=True)
-            ax.grid(axis="y", linestyle="--", alpha=0.5)
-
-        fig.tight_layout()
+        ax.set_title(
+            f"Taux de détection NIDS : {corr.get('taux_detection_pct', 0)} % "
+            f"({corr.get('attaques_detectees_nids', 0)}/{corr.get('total_attaques_pentest', 0)} attaques)",
+            fontsize=14, fontweight="bold", pad=12,
+        )
+        fig.text(0.5, 0.01, "N/A : scans et flood SYN ne laissent pas de trace applicative sur la cible ; seul le NIDS les voit.",
+                 ha="center", fontsize=8.5, color="#7f8c8d", style="italic")
+        fig.tight_layout(rect=(0, 0.03, 1, 1))
         dest = sortie / "matrice_detection_pentest.png"
         fig.savefig(dest)
         plt.close(fig)

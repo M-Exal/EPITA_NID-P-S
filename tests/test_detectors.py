@@ -112,3 +112,16 @@ def test_cooldown_anti_spam(moteur, mock_alertes):
     moteur.analyser(paquet)
     moteur.analyser(paquet)
     assert len(mock_alertes.alertes) == 1
+
+
+def test_detecte_xss_url_encode(moteur, mock_alertes, mock_blocker):
+    """Le pentest (requests) encode les paramètres : <script> circule en %3Cscript%3E."""
+    ip_attaquant = "192.168.1.108"
+    payload = (
+        "GET /dvwa/vulnerabilities/xss_r/?name=%3Cscript%3Ealert%28%27XSS%27%29%3C%2Fscript%3E"
+        "&Submit=Submit HTTP/1.1\r\nHost: cible\r\n\r\n"
+    )
+    moteur.analyser(IP(src=ip_attaquant, dst="192.168.1.1") / TCP(dport=80) / Raw(load=payload.encode()))
+
+    assert "XSS" in mock_alertes.types
+    assert "SQL_INJECTION" not in mock_alertes.types

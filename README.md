@@ -244,11 +244,10 @@ python3 analysis/analyze.py --sync-docker
 ```
 
 Les graphiques exportés dans `data/analysis/` comprennent :
-* `alertes_par_type.png` : Répartition des détections NIDS par catégorie d'attaque.
-* `timeline_alertes.png` : Chronologie temporelle des alertes au cours de la séquence de pentest.
-* `top_sources_ips.png` : Adresses IP attaquantes et statut d'isolement NIPS.
-* `activite_cible_metasploitable.png` : Traces SSH (`auth.log`) et signatures web (`access.log`).
-* `matrice_detection_pentest.png` : Corrélation multi-sources et taux global de détection.
+* `matrice_detection_pentest.png` : pour chaque attaque lancée, alerte NIDS levée ou non, et trace sur la cible (taux de détection global).
+* `activite_cible_metasploitable.png` : traces SSH (`auth.log`) et requêtes web malveillantes (`access.log`, URL décodées).
+
+Le dashboard SIEM régénère automatiquement ces PNG dès que les alertes NIDS, les résultats du pentest ou les journaux de la cible sont plus récents que les images.
 
 ---
 

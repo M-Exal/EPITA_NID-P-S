@@ -459,23 +459,33 @@ def _get_analysis_dir():
     return dest
 
 
+def _regenerer_si_obsolete(dossier):
+    """Régénère les PNG si les données (alertes, pentest, logs cible) sont plus récentes.
+
+    Retourne le rapport utilisé (ou None si rien n'a été régénéré / en cas d'erreur).
+    """
+    try:
+        analyzer = _creer_log_analyzer()
+        if analyzer.graphiques_obsoletes(dossier):
+            rapport = analyzer.generer_rapport()
+            analyzer.generer_graphiques(dossier_sortie=dossier, rapport=rapport)
+            return rapport
+    except Exception as e:
+        app.logger.warning("Régénération des graphiques impossible : %s", e)
+    return None
+
+
 @app.route("/api/analysis/graphs/<filename>")
 def api_analysis_graph_file(filename):
-    """Sert un graphique PNG généré par LogAnalyzer pour le tableau de bord SIEM."""
+    """Sert un graphique PNG généré par LogAnalyzer (régénéré si les données ont changé)."""
     dossier = _get_analysis_dir()
     nom_securise = os.path.basename(filename)
     if not nom_securise.endswith(".png"):
         return jsonify({"error": "Extension invalide"}), 400
 
-    chemin = os.path.join(dossier, nom_securise)
-    if not os.path.isfile(chemin):
-        # Tentative de génération automatique si le fichier manque
-        try:
-            analyzer = _creer_log_analyzer()
-            analyzer.generer_graphiques(dossier_sortie=dossier)
-        except Exception:
-            pass
+    _regenerer_si_obsolete(dossier)
 
+    chemin = os.path.join(dossier, nom_securise)
     if os.path.isfile(chemin):
         return send_from_directory(dossier, nom_securise, mimetype="image/png")
     return jsonify({"error": "Graphique introuvable"}), 404
@@ -483,32 +493,25 @@ def api_analysis_graph_file(filename):
 
 @app.route("/api/analysis/graphs")
 def api_analysis_graphs_list():
-    """Fournit la liste des 5 visuels haute résolution générés pour la soutenance."""
+    """Liste les visuels d'analyse, régénérés automatiquement si les données ont changé."""
     dossier = _get_analysis_dir()
+    _regenerer_si_obsolete(dossier)
+
+    try:
+        corr = _creer_log_analyzer().analyser_correlation()
+        badge_corr = f"DÉTECTION {corr['taux_detection_pct']:g}%"
+        couleur_corr = "var(--succes)" if corr["taux_detection_pct"] == 100 else "var(--haute)"
+    except Exception:
+        badge_corr, couleur_corr = "CORRÉLATION", "var(--accent)"
+
     meta_graphiques = [
         {
-            "id": "alertes_par_type",
-            "filename": "alertes_par_type.png",
-            "titre": "Répartition des Alertes par Vecteur",
-            "badge": "NIDS VECTORS",
-            "badge_color": "var(--critique)",
-            "description": "Histogramme des signatures et anomalies détectées par catégorie d'attaque.",
-        },
-        {
-            "id": "timeline_alertes",
-            "filename": "timeline_alertes.png",
-            "titre": "Chronologie Temporelle des Détections",
-            "badge": "TIMELINE",
-            "badge_color": "var(--haute)",
-            "description": "Courbe d'intensité des attaques interceptées par minute au cours du pentest.",
-        },
-        {
-            "id": "top_sources_ips",
-            "filename": "top_sources_ips.png",
-            "titre": "Cartographie des IP Sources",
-            "badge": "THREAT ACTORS",
-            "badge_color": "var(--accent)",
-            "description": "Volume des attaques par adresse IP et corrélation avec l'isolement NIPS.",
+            "id": "matrice_detection_pentest",
+            "filename": "matrice_detection_pentest.png",
+            "titre": "Matrice de Détection Pentest → NIDS → Cible",
+            "badge": badge_corr,
+            "badge_color": couleur_corr,
+            "description": "Pour chaque attaque lancée : alerte NIDS levée ? trace dans les journaux du honeypot ?",
         },
         {
             "id": "activite_cible_metasploitable",
@@ -516,15 +519,7 @@ def api_analysis_graphs_list():
             "titre": "Traces Forensiques Metasploitable 2",
             "badge": "HONEYPOT LOGS",
             "badge_color": "var(--moyenne)",
-            "description": "Analyse croisée des échecs SSH (auth.log) et empreintes web Apache (access.log).",
-        },
-        {
-            "id": "matrice_detection_pentest",
-            "filename": "matrice_detection_pentest.png",
-            "titre": "Matrice de Corrélation & Taux Global",
-            "badge": "CORRELATION 100%",
-            "badge_color": "var(--succes)",
-            "description": "Comparaison Attaques Lancées vs Alertes NIDS vs Traces Cible avec taux d'efficacité.",
+            "description": "Échecs/succès SSH (auth.log) et requêtes web malveillantes (access.log, URL décodées).",
         },
     ]
 

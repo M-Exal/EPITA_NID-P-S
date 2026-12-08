@@ -16,6 +16,7 @@ import os
 import subprocess
 import time
 from collections import defaultdict, deque
+from urllib.parse import unquote_plus
 from scapy.layers.inet import IP, TCP
 from scapy.packet import Raw  # noqa: F401
 
@@ -354,7 +355,12 @@ class MoteurDetection:
             return
 
         ip_src = paquet[IP].src
-        charge = paquet[Raw].load.decode("utf-8", errors="ignore").upper()
+        brut = paquet[Raw].load.decode("utf-8", errors="ignore")
+        # Les clients HTTP encodent les paramètres d'URL (<script> -> %3Cscript%3E) :
+        # on inspecte la charge brute ET sa version décodée (double décodage
+        # pour couvrir le double encodage type %253C).
+        decode1 = unquote_plus(brut)
+        charge = "\n".join((brut, decode1, unquote_plus(decode1))).upper()
 
         # 5. SQL_INJECTION
         for sig in self.cfg.SIGNATURES_SQL:

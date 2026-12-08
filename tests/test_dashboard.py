@@ -365,21 +365,21 @@ def test_api_rapport_texte(client):
 
 
 def test_api_analysis_graphs_list(client):
-    """Vérifie que la route /api/analysis/graphs liste bien les 5 visuels HD."""
+    """Vérifie que la route /api/analysis/graphs liste bien les 2 visuels d'analyse."""
     res = client.get("/api/analysis/graphs")
     assert res.status_code == 200
     data = res.get_json()
     assert data["success"] is True
     assert "graphiques" in data
-    assert len(data["graphiques"]) == 5
+    assert len(data["graphiques"]) == 2
     ids = [g["id"] for g in data["graphiques"]]
-    assert "alertes_par_type" in ids
+    assert "activite_cible_metasploitable" in ids
     assert "matrice_detection_pentest" in ids
 
 
 def test_api_analysis_graph_file(client):
     """Vérifie que la route /api/analysis/graphs/<file> sert bien le PNG."""
-    res = client.get("/api/analysis/graphs/alertes_par_type.png")
+    res = client.get("/api/analysis/graphs/matrice_detection_pentest.png")
     assert res.status_code in (200, 404)
     if res.status_code == 200:
         assert res.content_type == "image/png"
@@ -393,7 +393,7 @@ def test_api_analysis_generer_graphiques(client, monkeypatch, tmp_path):
     assert res.status_code == 200
     data = res.get_json()
     assert data["success"] is True
-    assert data["total"] == 5
+    assert data["total"] == 2
 
 
 
