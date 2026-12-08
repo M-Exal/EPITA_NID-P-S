@@ -5,8 +5,6 @@ Détections implémentées :
   1. SCAN_PORTS (anomalie comportementale : scan de ports TCP)
   2. NULL_SCAN / XMAS_SCAN (drapeaux TCP illégaux)
   3. BRUTE_FORCE (tentatives de connexion répétées sur ports auth)
-
-À implémenter par les autres membres du groupe :
   4. DOS (inondation volumétrique)
   5. SQL_INJECTION (signature de charge utile)
   6. XSS (signature de scripts web)

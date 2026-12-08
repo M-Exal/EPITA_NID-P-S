@@ -26,7 +26,7 @@ Dans cette architecture, **Metasploitable 2** est utilisé comme honeypot et cib
 │   │  • SSH (Port 22)                  │◄═════►│  • Analyse comportementale         │   │
 │   │  • Telnet (Port 23)               │       │  • Détection de signatures         │   │
 │   │  • FTP vsftpd (Port 21)           │       │  • Blocage actif (iptables DROP)   │   │
-│   │  • MySQL, Samba, etc.             │       │  • Quarantaine système (PAM)       │   │
+│   │  • MySQL, Samba, etc.             │       │  • Quarantaine (passwd -l)         │   │
 │   └───────────────────────────────────┘       └────────────────────────────────────┘   │
 │                     ▲                                                                  │
 │                     └────── Pile Réseau Partagée (network_mode: service:...)           ┘
@@ -108,11 +108,11 @@ EPITA_NID-P-S/
 │   ├── config.py           # Configuration cibles, ports et pools IP
 │   └── pentest.py          # Orchestrateur des 8 scénarios d'attaque
 ├── scripts/                # Scripts utilitaires et lanceurs unitaires
-│   ├── quarantine_agent.sh # Démon de quarantaine PAM sur Metasploitable
+│   ├── quarantine_agent.sh # Démon de quarantaine (passwd -l) sur Metasploitable
 │   ├── run_all_attacks.py  # Exécution séquentielle du pentest
 │   ├── run_*.py            # Lanceurs unitaires par type d'attaque
 │   └── simulate_attacks.py # Simulateur d'alertes pour démonstration
-├── tests/                  # Suite de tests unitaires (72 tests pytest)
+├── tests/                  # Suite de tests unitaires (81 tests pytest)
 ├── docker-compose.yml      # Orchestration multi-conteneurs
 └── README.md
 ```
@@ -194,7 +194,7 @@ Le passage du mode détection passive (**NIDS**) au mode prévention active (**N
 │    2. Tout paquet ultérieur de 172.18.0.5 est jeté au        │
 │       niveau noyau Linux avant d'atteindre les démons.       │
 │                                                              │
-│  [ Agent de Quarantaine PAM ]                                │
+│  [ Agent de Quarantaine (passwd -l) ]                         │
 │    3. Verrouillage système du compte compromis (passwd -l)   │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -206,7 +206,7 @@ Le passage du mode détection passive (**NIDS**) au mode prévention active (**N
    iptables -I INPUT -s <IP_ATTAQUANT> -j DROP
    ```
    L'option `-I INPUT` insère la règle en **toute première position** de la chaîne `INPUT`. Dès lors, le noyau Linux rejette immédiatement (`DROP`) tout paquet provenant de cette IP, sans réponse TCP RST ni ICMP.
-4. **Quarantaine Système Dynamique** : En cas de compromission de compte (Brute-Force SSH avéré), l'agent [quarantine_agent.sh](file:///Users/alex/EPITA/ing3/EPITA_NID-P-S/scripts/quarantine_agent.sh) applique un verrouillage immédiat au niveau PAM (`passwd -l`), tuant les sessions actives de l'attaquant.
+4. **Quarantaine Système Dynamique** : En cas de compromission de compte (Brute-Force SSH avéré), l'agent [quarantine_agent.sh](file:///Users/alex/EPITA/ing3/EPITA_NID-P-S/scripts/quarantine_agent.sh) applique un verrouillage immédiat du compte via la commande système `passwd -l` (puis `pkill -u` pour tuer les sessions actives de l'attaquant).
 
 ---
 
@@ -326,7 +326,7 @@ python3 scripts/run_path_traversal.py
 
 ### D. Exécution des Tests Unitaires
 ```bash
-# Exécution de la suite complète (72 tests) :
+# Exécution de la suite complète (81 tests) :
 python3 -m pytest -v
 ```
 

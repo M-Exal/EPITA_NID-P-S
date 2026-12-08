@@ -104,12 +104,12 @@
 ### Slide 08 — Prévention Active NIPS & Quarantaine Système
 * **Intervenant :** Antoine
 * **Éléments Visuels :**
-  * Schéma séquentiel : Alerte NIDS → Commande `iptables -I INPUT -s <IP> -j DROP` → Quarantaine PAM `passwd -l`.
+  * Schéma séquentiel : Alerte NIDS → Commande `iptables -I INPUT -s <IP> -j DROP` → Quarantaine système `passwd -l`.
   * Démonstration de la rotation d'IP automatique par le pentester face au blocage.
 * **Message Clé :**
   * Passage de la détection passive (NIDS) à la remédiation active (NIPS) multi-niveaux : blocage réseau et neutralisation de comptes compromis.
 * **Script Narratif Oral :**
-  > *"Nous avons dépassé le cahier des charges initial en transformant notre NIDS en véritable NIPS. Lorsque le mode prévention est actif, le franchissement d'un seuil critique déclenche immédiatement un bannissement réseau via iptables DROP, coupant court à l'attaque. Simultanément, un agent de quarantaine autonome verrouille localement les comptes cibles sur la machine compromise via PAM. Face à cela, notre script de pentest illustre l'évasion en intégrant une rotation dynamique d'IP."*
+  > *"Nous avons dépassé le cahier des charges initial en transformant notre NIDS en véritable NIPS. Lorsque le mode prévention est actif, le franchissement d'un seuil critique déclenche immédiatement un bannissement réseau via iptables DROP, coupant court à l'attaque. Simultanément, un agent de quarantaine autonome verrouille localement les comptes cibles sur la machine compromise via la commande système `passwd -l`. Face à cela, notre script de pentest illustre l'évasion en intégrant une rotation dynamique d'IP."*
 
 ---
 
@@ -128,10 +128,10 @@
 ### Slide 10 — Bilan, Limites & Perspectives
 * **Intervenant :** Tous
 * **Éléments Visuels :**
-  * Tableau récapitulatif des livrables (68/68 tests réussis, couverture complète).
+  * Tableau récapitulatif des livrables (81/81 tests réussis, couverture complète).
   * 3 axes d'amélioration future : TLS/HTTPS Decryption, Machine Learning (Isolation Forests), Intégration Suricata/Wazuh.
 * **Script Narratif Oral :**
-  > *"En conclusion, ce projet nous a permis de bâtir une chaîne cyberdéfense complète, du leurre à la remédiation. Notre suite compte 72 tests unitaires automatisés validant chaque composant. En perspective, le traitement des flux chiffrés HTTPS via interception SSL Bump et l'introduction d'algorithmes d'apprentissage non supervisé pour déceler des signaux faibles constituent les évolutions naturelles de ce produit. Nous vous remercions pour votre attention et sommes à votre disposition pour vos questions."*
+  > *"En conclusion, ce projet nous a permis de bâtir une chaîne cyberdéfense complète, du leurre à la remédiation. Notre suite compte 81 tests unitaires automatisés validant chaque composant. En perspective, le traitement des flux chiffrés HTTPS via interception SSL Bump et l'introduction d'algorithmes d'apprentissage non supervisé pour déceler des signaux faibles constituent les évolutions naturelles de ce produit. Nous vous remercions pour votre attention et sommes à votre disposition pour vos questions."*
 
 ---
 
